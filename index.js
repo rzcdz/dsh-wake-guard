@@ -9,7 +9,10 @@ export const name = 'wake-guard'
 
 // webServer backs the panel's routes; without this declaration the context
 // refuses property access at activation.
-export const inject = ['webServer']
+// `connection` is the Host's trust fence. Requiring it means this plugin stays
+// inactive on a Host too old to have it, rather than exposing routes that can
+// suspend the machine and restart DSH with nothing guarding them.
+export const inject = ['webServer', 'connection']
 
 /**
  * Host side of the wake guard.
@@ -334,6 +337,41 @@ export function apply(ctx, config = {}) {
     }
   }
 
+  /**
+   * Refuse a request the Host's trust fence rejects.
+   *
+   * Trust belongs to the Host, not to this plugin: `connection.requestRejection`
+   * applies Connection's Host/Origin checks and browser authentication, which is
+   * what defends these routes against DNS rebinding, cross-site calls, and
+   * unauthenticated callers. That matters more here than in most plugins — this
+   * one can suspend the machine, restart DSH, and toggle a helper process — so
+   * every route asks before it does anything.
+   *
+   * The write routes additionally require an `application/json` body: a browser
+   * cannot send that cross-origin without a preflight these handlers do not
+   * answer, so a simple request never reaches the action.
+   * @param req - the incoming request.
+   * @param res - the response, written when refused.
+   * @param mutating - whether the route changes state or the machine.
+   * @returns whether the request was refused.
+   */
+  const refused = (req, res, mutating) => {
+    const rejection = ctx.connection.requestRejection(req)
+    if (rejection !== undefined) {
+      sendJson(res, rejection, { ok: false, error: rejection === 401 ? '需要登录 DSH' : '请求被拒绝' })
+      return true
+    }
+    if (mutating) {
+      const headers = req.headers ?? {}
+      const contentType = String(headers['content-type'] ?? '')
+      if (!contentType.toLowerCase().includes('application/json')) {
+        sendJson(res, 403, { ok: false, error: '写操作需要 application/json' })
+        return true
+      }
+    }
+    return false
+  }
+
   ctx.effect(() => {
     const disposers = []
 
@@ -346,6 +384,7 @@ export function apply(ctx, config = {}) {
             sendJson(res, 405, { ok: false, error: 'use POST' })
             return
           }
+          if (refused(req, res, true)) return
           if (!isWin) {
             sendJson(res, 501, { ok: false, error: '仅支持 Windows' })
             return
@@ -379,6 +418,7 @@ export function apply(ctx, config = {}) {
             sendJson(res, 405, { ok: false, error: 'use GET' })
             return
           }
+          if (refused(req, res, false)) return
           sendJson(res, 200, { ok: true, ...snapshot(), logTail: readLogTail() })
         },
       }),
@@ -393,6 +433,7 @@ export function apply(ctx, config = {}) {
             sendJson(res, 405, { ok: false, error: 'use POST' })
             return
           }
+          if (refused(req, res, true)) return
           sendJson(res, 200, start())
         },
       }),
@@ -407,6 +448,7 @@ export function apply(ctx, config = {}) {
             sendJson(res, 405, { ok: false, error: 'use POST' })
             return
           }
+          if (refused(req, res, true)) return
           sendJson(res, 200, stop())
         },
       }),
@@ -418,6 +460,7 @@ export function apply(ctx, config = {}) {
         path: '/dsh-wake-guard/api/restart',
         handler: (req, res) => {
           if (req.method === 'GET' || req.method === 'HEAD') {
+            if (refused(req, res, false)) return
             sendJson(res, 200, { ok: true, ...restartCapability() })
             return
           }
@@ -425,6 +468,9 @@ export function apply(ctx, config = {}) {
             sendJson(res, 405, { ok: false, error: 'use GET or POST' })
             return
           }
+          // Restarting DSH ends every running session, so the fence and the
+          // JSON requirement both apply before the capability is even read.
+          if (refused(req, res, true)) return
           const capability = restartCapability()
           if (!capability.available) {
             sendJson(res, 501, { ok: false, error: '当前环境无法重启 DSH', ...capability })

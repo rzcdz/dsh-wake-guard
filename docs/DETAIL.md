@@ -103,6 +103,16 @@ config:
 
 本脚本不调用 `SetSuspendState`，也不发送虚拟睡眠键（除非显式加 `-IncludeSleepKey`）。
 
+## 访问控制
+
+插件的五个 HTTP 路由（`state` / `start` / `stop` / `sleep` / `restart`）**不自带鉴权**，信任判断交给宿主：每个请求先调用 `connection.requestRejection()`，由 DSH 的 Host/Origin 校验和浏览器登录态决定放行与否。被拒时按宿主给出的状态返回 401（未登录）或 403（来源不被信任）。
+
+这一点对本插件尤其重要——它能**让电脑睡眠、重启 DSH、启停后台保持进程**。没有这道检查时，浏览器里任意网页都能向 localhost 发请求触发这些操作。
+
+写操作另加一条：必须是 `application/json`。浏览器跨站发不出这个类型（会先触发预检，而路由不响应预检），所以跨站写请求在到达动作之前就被挡掉。
+
+因此安装本插件需要 **DSH >= 0.2.2-rc.1**，`package.json` 的 `engines.dsh` 声明了同一范围。
+
 ## 日志
 
 `%LOCALAPPDATA%\dsh-wake-guard.log`，面板底部也会显示最近 14 行。

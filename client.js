@@ -7,9 +7,14 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'wake-guard';
     const API = '/dsh-wake-guard/api';
 
+    // The routes go through the Host's trust fence, which authenticates the
+    // browser by its signed session cookie. `same-origin` is the fetch default
+    // but is stated here because the cookie is what the routes require, and
+    // `application/json` is likewise required on writes.
     async function call(path, method) {
       const res = await fetch(`${API}/${path}`, {
         method: method || 'GET',
+        credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -222,7 +227,7 @@ window.__ModuleLoader__.load({
             return;
           }
           try {
-            const probe = await fetch(`${API}/state`, { method: 'GET', cache: 'no-store' });
+            const probe = await fetch(`${API}/state`, { method: 'GET', cache: 'no-store', credentials: 'same-origin' });
             if (probe.ok) {
               window.location.reload();
               return;
