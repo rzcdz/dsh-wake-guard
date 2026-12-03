@@ -39,6 +39,29 @@ waits until they are really gone, then starts the executable again. That wait
 matters: Electron's single-instance lock makes a new process hand off to the
 running one and exit, so starting too early would leave nothing running.
 
+### Choosing the launch file
+
+By default the helper starts DSH's own executable. The **启动文件** field below
+the restart button can point it at a different file instead — a launcher
+script, another build, or an executable that starts DSH for you. Leave the field
+empty, or press **恢复默认**, to keep the previous behaviour. An optional
+argument string is passed to the chosen file; that is what makes a pick such as
+`wscript.exe` useful, by giving it the `.vbs` path to run.
+
+The setting is per Host, in `%LOCALAPPDATA%\dsh-wake-guard-launch.json`. A custom
+file always uses the PowerShell helper, even when Electron relaunch is
+available, because `app.relaunch()` can only start this application. The chosen
+file replaces DSH's own executable, so it must start DSH itself — otherwise the
+restart stops DSH and nothing brings it back. It starts in the DSH directory,
+the same working directory a launcher shortcut uses.
+
+`wscript.exe` and `cscript.exe` are only interpreters: without a script argument
+they open the Windows Script Host settings dialog (or print usage) and start
+nothing, so the panel refuses to save either one with an empty argument string.
+To reproduce a shortcut such as
+`wscript.exe //nologo "C:\...\launch-dsh.vbs"`, put `wscript.exe` in the file
+field and `//nologo "C:\...\launch-dsh.vbs"` in the argument field.
+
 ## The problem
 
 Notebooks on Modern Standby (S0 low-power idle) go straight back to standby when

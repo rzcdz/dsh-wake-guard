@@ -11,14 +11,26 @@ window.__ModuleLoader__.load({
     // browser by its signed session cookie. `same-origin` is the fetch default
     // but is stated here because the cookie is what the routes require, and
     // `application/json` is likewise required on writes.
-    async function call(path, method) {
-      const res = await fetch(`${API}/${path}`, {
+    async function request(path, method, body) {
+      const init = {
         method: method || 'GET',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return res.json();
+      };
+      if (body !== undefined) init.body = JSON.stringify(body);
+      const res = await fetch(`${API}/${path}`, init);
+      let data = null;
+      try { data = await res.json(); } catch { /* empty or non-JSON reply */ }
+      if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function call(path, method) {
+      return request(path, method);
+    }
+
+    function postJson(path, body) {
+      return request(path, 'POST', body);
     }
 
     const CSS = `
@@ -120,6 +132,35 @@ window.__ModuleLoader__.load({
         background: #d84a3a; border-color: #d84a3a; color: #fff;
       }
       .wg-btn.danger:hover:not(:disabled) { filter: brightness(.94); }
+      .wg-launch {
+        max-width: 620px; margin-top: 18px; padding: 14px 16px;
+        border-radius: 12px;
+        background: var(--dsw-alias-bg-subtle, #f7f8fa);
+        border: 1px solid var(--dsw-alias-border-default, #e6e9ee);
+      }
+      .wg-field { display: flex; gap: 8px; margin-top: 10px; }
+      .wg-input {
+        flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px;
+        border: 1px solid var(--dsw-alias-border-default, #dfe3e9);
+        background: var(--dsw-alias-bg-base, #fff);
+        color: var(--dsw-alias-text-primary, #1f2328);
+        font: inherit;
+      }
+      .wg-input:focus {
+        outline: 2px solid rgba(47, 111, 237, .35); outline-offset: 1px;
+      }
+      .wg-actions {
+        display: flex; align-items: center; gap: 8px;
+        margin-top: 10px; flex-wrap: wrap;
+      }
+      .wg-note {
+        font-size: 12.5px;
+        color: var(--dsw-alias-text-secondary, #6b7280);
+      }
+      .wg-effective {
+        margin-top: 9px; font-size: 12px; word-break: break-all;
+        color: var(--dsw-alias-text-secondary, #6b7280);
+      }
     `;
 
     function Styles() {
@@ -193,13 +234,81 @@ window.__ModuleLoader__.load({
       const [restartNote, setRestartNote] = React.useState('');
       const [capability, setCapability] = React.useState(null);
 
-      React.useEffect(() => {
-        let alive = true;
-        call('restart')
-          .then((value) => { if (alive) setCapability(value); })
-          .catch(() => {});
-        return () => { alive = false; };
+      const refreshCapability = React.useCallback(async () => {
+        try {
+          const value = await call('restart');
+          if (value) setCapability(value);
+        } catch {
+          // The state poll already surfaces connection problems.
+        }
       }, []);
+
+      React.useEffect(() => {
+        refreshCapability();
+      }, [refreshCapability]);
+
+      // Launch target: an optional file that replaces DSH's own executable when
+      // restarting. Empty means "use the previous behaviour".
+      const [launchExe, setLaunchExe] = React.useState('');
+      const [launchArgs, setLaunchArgs] = React.useState('');
+      const [launchNote, setLaunchNote] = React.useState('');
+      const [launchBusy, setLaunchBusy] = React.useState(false);
+
+      const launchInfo = capability && capability.launch;
+
+      React.useEffect(() => {
+        if (!launchInfo) return;
+        const custom = launchInfo.custom || {};
+        setLaunchExe(custom.executable || '');
+        setLaunchArgs(custom.arguments || '');
+      }, [capability]);
+
+      const persistLaunch = async (executable, args) => {
+        setLaunchBusy(true);
+        setLaunchNote('');
+        try {
+          const value = await postJson('launch', { executable, arguments: args });
+          setLaunchNote(executable === '' ? '已恢复默认启动方式' : '已保存');
+          if (value && value.custom) {
+            setLaunchExe(value.custom.executable || '');
+            setLaunchArgs(value.custom.arguments || '');
+          }
+          // The capability (and therefore the restart button's enabled state)
+          // depends on the new target, so re-read it rather than patching it.
+          await refreshCapability();
+        } catch (e) {
+          setLaunchNote(String((e && e.message) || e));
+        } finally {
+          setLaunchBusy(false);
+        }
+      };
+
+      const saveLaunch = () => persistLaunch(launchExe.trim(), launchArgs.trim());
+
+      const restoreDefault = () => {
+        setLaunchExe('');
+        setLaunchArgs('');
+        persistLaunch('', '');
+      };
+
+      const pickFile = async () => {
+        if (launchBusy) return;
+        setLaunchBusy(true);
+        setLaunchNote('已打开选择窗口，请在弹出的窗口中选择文件…');
+        try {
+          const picked = await call('browse', 'POST');
+          if (!picked || picked.canceled) {
+            setLaunchNote('已取消');
+            return;
+          }
+          setLaunchExe(picked.path);
+          await persistLaunch(picked.path, launchArgs.trim());
+        } catch (e) {
+          setLaunchNote(String((e && e.message) || e));
+        } finally {
+          setLaunchBusy(false);
+        }
+      };
 
       const doRestart = async () => {
         if (restarting) return;
@@ -242,11 +351,23 @@ window.__ModuleLoader__.load({
 
       const restartHint = capability === null
         ? '检测中…'
-        : capability.method === 'electron'
-          ? '通过 Electron 重启当前应用。'
-          : capability.method === 'helper'
-            ? '通过独立助手进程结束并重新启动 DSH。'
-            : '当前环境无法自动重启，请手动退出后重新打开。';
+        : launchInfo && launchInfo.isCustom
+          ? capability.launchProblem
+            ? capability.launchProblem
+            : capability.available
+              ? `通过助手进程结束 DSH，再用所选文件启动：${launchInfo.effectiveExecutable}`
+              : `所选启动文件不可用：${launchInfo.effectiveExecutable}`
+          : capability.method === 'electron'
+            ? '通过 Electron 重启当前应用。'
+            : capability.method === 'helper'
+              ? '通过独立助手进程结束并重新启动 DSH。'
+              : '当前环境无法自动重启，请手动退出后重新打开。';
+
+      const launchText = capability === null
+        ? '当前：读取中…'
+        : launchInfo && launchInfo.isCustom
+          ? `当前：${launchInfo.effectiveExecutable}`
+          : '当前：DSH 自带程序（默认）';
 
       // Sleep enters Modern Standby (S0ix), the state any key press wakes. It
       // runs in two clicks like restart, so a stray click cannot suspend the
@@ -363,6 +484,54 @@ window.__ModuleLoader__.load({
             onClick: doRestart,
             onBlur: () => setArmed(false),
           }, restarting ? '重启中…' : armed ? '确认' : '重启'),
+        ),
+
+        h('div', { className: 'wg-launch' },
+          h('div', { className: 'wg-label' }, '启动文件（可选）'),
+          h('div', { className: 'wg-hint' },
+            '重启时用这个文件代替 DSH 自带程序启动；留空或点「恢复默认」则走原来的方式。所选文件需要自己启动 DSH，否则重启后 DSH 不会回来。选 wscript.exe / cscript.exe 时必须在「启动参数」里填脚本路径。'),
+          capability && capability.launchProblem
+            ? h('div', { className: 'wg-hint', style: { color: '#d84a3a' } }, capability.launchProblem)
+            : null,
+          h('div', { className: 'wg-field' },
+            h('input', {
+              className: 'wg-input',
+              value: launchExe,
+              placeholder: '留空 = DSH 自带程序',
+              spellCheck: false,
+              disabled: launchBusy,
+              onChange: (e) => setLaunchExe(e.target.value),
+            }),
+            h('button', {
+              className: 'wg-btn',
+              disabled: launchBusy,
+              onClick: pickFile,
+            }, launchBusy ? '请稍候…' : '选择…'),
+          ),
+          h('div', { className: 'wg-field' },
+            h('input', {
+              className: 'wg-input',
+              value: launchArgs,
+              placeholder: '启动参数（可选，例如 .vbs 脚本的完整路径）',
+              spellCheck: false,
+              disabled: launchBusy,
+              onChange: (e) => setLaunchArgs(e.target.value),
+            }),
+          ),
+          h('div', { className: 'wg-actions' },
+            h('button', {
+              className: 'wg-btn',
+              disabled: launchBusy,
+              onClick: saveLaunch,
+            }, '保存'),
+            h('button', {
+              className: 'wg-btn',
+              disabled: launchBusy,
+              onClick: restoreDefault,
+            }, '恢复默认'),
+            launchNote ? h('span', { className: 'wg-note' }, launchNote) : null,
+          ),
+          h('div', { className: 'wg-effective' }, launchText),
         ),
 
         state && state.logTail

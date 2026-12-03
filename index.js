@@ -4,6 +4,13 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
+import {
+  normalizeLaunch,
+  readLaunchConfig,
+  writeLaunchConfig,
+  validateLaunch,
+  resolveLaunchTarget,
+} from './lib/launch.js'
 
 export const name = 'wake-guard'
 
@@ -26,6 +33,12 @@ export const inject = ['webServer', 'connection']
  *   POST /dsh-wake-guard/api/start  -> spawn helper, then suspend once after
  *                                      suspendDelaySec
  *   POST /dsh-wake-guard/api/stop   -> kill helper
+ *   POST /dsh-wake-guard/api/sleep  -> enter Modern Standby once
+ *   GET  /dsh-wake-guard/api/restart -> capability, including the launch target
+ *   POST /dsh-wake-guard/api/restart -> restart DSH
+ *   GET  /dsh-wake-guard/api/launch -> saved launch override
+ *   POST /dsh-wake-guard/api/launch -> save or clear the launch override
+ *   POST /dsh-wake-guard/api/browse -> open the native file picker
  *
  * The single suspend after start is intentional: the helper exists to keep the
  * machine awake, so turning it on should also put the machine to sleep once,
@@ -40,6 +53,37 @@ export function apply(ctx, config = {}) {
     process.env.LOCALAPPDATA || os.tmpdir(),
     'dsh-wake-guard.log',
   )
+
+  // The optional launch override lives beside the log, not in the plugin config,
+  // because changing the config restarts the plugin. An empty override means
+  // the restart uses the same executable and directory as earlier versions.
+  const launchFile = path.join(
+    process.env.LOCALAPPDATA || os.tmpdir(),
+    'dsh-wake-guard-launch.json',
+  )
+  const defaultExecutable = process.execPath
+  const defaultWorkingDirectory = path.dirname(process.execPath)
+
+  let launchCustom = readLaunchConfig(launchFile)
+  let browsePending = false
+  let browseChild = null
+
+  const currentLaunch = () =>
+    resolveLaunchTarget({
+      custom: launchCustom,
+      defaultExecutable,
+      defaultWorkingDirectory,
+    })
+
+  const launchSnapshot = () => {
+    const target = currentLaunch()
+    return {
+      custom: launchCustom,
+      defaultExecutable,
+      effectiveExecutable: target.executable,
+      isCustom: target.isCustom,
+    }
+  }
 
   const isWin = process.platform === 'win32'
 
@@ -225,12 +269,35 @@ export function apply(ctx, config = {}) {
 
   const restartCapability = () => {
     const app = electronApp()
+    const target = currentLaunch()
+    // A saved setting can be invalid even though the save route rejects new
+    // ones — for example a wscript target saved by an earlier version. An
+    // invalid target is reported and disables restart rather than stopping DSH
+    // and starting something that does not bring it back.
+    const launchCheck = target.isCustom ? validateLaunch(launchCustom) : { ok: true }
+    const launchProblem = launchCheck.ok ? null : launchCheck.error
+    const helperReady =
+      isWin &&
+      fs.existsSync(restartScript) &&
+      launchCheck.ok &&
+      (!target.isCustom || fs.existsSync(target.executable))
+    // A custom target always needs the helper: Electron's `app.relaunch()` can
+    // only start this application, not a file the user picked.
+    const method = target.isCustom
+      ? 'helper'
+      : app !== null
+        ? 'electron'
+        : fs.existsSync(restartScript)
+          ? 'helper'
+          : 'unavailable'
     return {
-      available: app !== null || (isWin && fs.existsSync(restartScript)),
-      method: app !== null ? 'electron' : (fs.existsSync(restartScript) ? 'helper' : 'unavailable'),
+      available: target.isCustom ? helperReady : (app !== null || helperReady),
+      method,
       platform: process.platform,
-      executable: process.execPath,
+      executable: defaultExecutable,
       helper: fs.existsSync(restartScript),
+      launch: launchSnapshot(),
+      launchProblem,
     }
   }
 
@@ -252,20 +319,38 @@ export function apply(ctx, config = {}) {
    *
    * The script path and executable can contain spaces and are passed as a
    * single quoted string, which is what PowerShell's own parser expects here.
+   * @param target - the executable, arguments, and working directory to launch.
    * @returns the new process id.
    */
-  const spawnRestartHelper = () => {
+  const spawnRestartHelper = (target = currentLaunch()) => {
+    // Checked here as well as in the route: the file can disappear between
+    // saving the setting and pressing restart.
+    if (!fs.existsSync(target.executable)) {
+      throw new Error(`启动文件不存在：${target.executable}`)
+    }
     const quoteless = (value) => `"${value}"`
-    const commandLine = [
+    const parts = [
       'powershell.exe',
       '-NoProfile',
       '-ExecutionPolicy', 'Bypass',
       '-WindowStyle', 'Hidden',
       '-File', quoteless(restartScript),
-      '-Executable', quoteless(process.execPath),
-      '-WorkingDirectory', quoteless(path.dirname(process.execPath)),
+      '-Executable', quoteless(target.executable),
+      '-WorkingDirectory', quoteless(target.workingDirectory),
       '-DelayMs', String(RESTART_FLUSH_MS),
-    ].join(' ')
+    ]
+    if (target.arguments !== '') {
+      // Base64, not a quoted string: an argument string can itself contain
+      // double quotes (`//B "C:\My Scripts\launch.vbs"`), and embedding those
+      // in this command line breaks PowerShell's parameter binding — measured:
+      // the helper process starts and exits without running the script. Base64
+      // is ASCII with no quotes or spaces, so it always survives.
+      parts.push(
+        '-ArgumentsBase64',
+        quoteless(Buffer.from(target.arguments, 'utf8').toString('base64')),
+      )
+    }
+    const commandLine = parts.join(' ')
     const script = [
       '$ErrorActionPreference = "Stop"',
       `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = @'`,
@@ -297,29 +382,34 @@ export function apply(ctx, config = {}) {
    * @returns what was scheduled.
    */
   const restart = () => {
-    const app = electronApp()
-    if (app !== null) {
-      setTimeout(() => {
-        try {
-          app.relaunch()
-          app.exit(0)
-        } catch (error) {
-          warn(`relaunch failed, falling back to the helper: ${error?.message ?? error}`)
+    const target = currentLaunch()
+    // A custom target cannot go through `app.relaunch()`, because that only
+    // starts this application — not the file the user picked.
+    if (!target.isCustom) {
+      const app = electronApp()
+      if (app !== null) {
+        setTimeout(() => {
           try {
-            spawnRestartHelper()
-          } catch (helperError) {
-            warn(`restart helper unavailable: ${String(helperError)}`)
+            app.relaunch()
+            app.exit(0)
+          } catch (error) {
+            warn(`relaunch failed, falling back to the helper: ${error?.message ?? error}`)
+            try {
+              spawnRestartHelper(target)
+            } catch (helperError) {
+              warn(`restart helper unavailable: ${String(helperError)}`)
+            }
           }
-        }
-      }, RESTART_FLUSH_MS)
-      log('restart scheduled through Electron')
-      return { ok: true, method: 'electron' }
+        }, RESTART_FLUSH_MS)
+        log('restart scheduled through Electron')
+        return { ok: true, method: 'electron' }
+      }
     }
     // Fail loudly when the helper cannot be started: a restart that quietly
     // does nothing is worse than an error the panel can show.
-    const pid = spawnRestartHelper()
-    log(`restart helper started, pid=${pid ?? 'unknown'}`)
-    return { ok: true, method: 'helper', helperPid: pid }
+    const pid = spawnRestartHelper(target)
+    log(`restart helper started, pid=${pid ?? 'unknown'}, exe=${target.executable}`)
+    return { ok: true, method: 'helper', executable: target.executable, helperPid: pid }
   }
 
   // Plugin unload must not leave a helper or a pending timer behind.
@@ -336,6 +426,137 @@ export function apply(ctx, config = {}) {
       // response already closed
     }
   }
+
+  /**
+   * Read a small JSON request body.
+   *
+   * The launch setting is a path and a short argument string, so a 64 KiB cap
+   * is generous and keeps a stray upload from being buffered.
+   * @param req - the incoming request.
+   * @param limit - the largest body accepted, in bytes.
+   * @returns `{ value }` or `{ error }`.
+   */
+  const readJsonBody = (req, limit = 64 * 1024) =>
+    new Promise((resolve) => {
+      let size = 0
+      let settled = false
+      const chunks = []
+      const finish = (value) => {
+        if (settled) return
+        settled = true
+        resolve(value)
+      }
+      req.on('data', (chunk) => {
+        if (settled) return
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+        size += buffer.length
+        if (size > limit) {
+          finish({ error: '请求体过大' })
+          try {
+            req.destroy?.()
+          } catch {
+            // already closed
+          }
+          return
+        }
+        chunks.push(buffer)
+      })
+      req.on('end', () => {
+        if (settled) return
+        if (size === 0) {
+          finish({ value: {} })
+          return
+        }
+        try {
+          finish({ value: JSON.parse(Buffer.concat(chunks).toString('utf8')) })
+        } catch {
+          finish({ error: '请求体不是合法 JSON' })
+        }
+      })
+      req.on('error', () => finish({ error: '读取请求失败' }))
+    })
+
+  const pickScript = path.join(packageDir, 'scripts', 'Pick-Executable.ps1')
+  const pickTitle = '选择启动 DSH 的可执行文件'
+
+  /**
+   * Show the Windows file picker and wait for a choice.
+   *
+   * The dialog belongs to a separate PowerShell process, so the HTTP reply
+   * cannot be written until the user closes it. A cancel is a normal outcome:
+   * the script prints nothing and exits 0.
+   * @returns `{ ok, path }`, `{ ok, canceled: true }`, or `{ ok: false, error }`.
+   */
+  const pickExecutable = () =>
+    new Promise((resolve) => {
+      if (!isWin) {
+        resolve({ ok: false, error: '仅支持 Windows' })
+        return
+      }
+      if (!fs.existsSync(pickScript)) {
+        resolve({ ok: false, error: '选择窗口脚本不存在' })
+        return
+      }
+      let child
+      try {
+        child = spawn(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-STA',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-WindowStyle',
+            'Hidden',
+            '-File',
+            pickScript,
+            '-Title',
+            pickTitle,
+          ],
+          { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+        )
+        browseChild = child
+      } catch (error) {
+        resolve({ ok: false, error: String(error?.message ?? error) })
+        return
+      }
+
+      let stdout = ''
+      let stderr = ''
+      let settled = false
+      let timer = null
+      const finish = (value) => {
+        if (settled) return
+        settled = true
+        if (timer) clearTimeout(timer)
+        if (browseChild === child) browseChild = null
+        resolve(value)
+      }
+      timer = setTimeout(() => {
+        try {
+          child.kill()
+        } catch {
+          // already gone
+        }
+        finish({ ok: false, error: '选择窗口等待超时（180 秒）' })
+      }, 180_000)
+
+      child.stdout?.on('data', (chunk) => {
+        if (stdout.length < 8192) stdout += chunk.toString('utf8')
+      })
+      child.stderr?.on('data', (chunk) => {
+        if (stderr.length < 8192) stderr += chunk.toString('utf8')
+      })
+      child.on('error', (error) => finish({ ok: false, error: String(error?.message ?? error) }))
+      child.on('exit', (code) => {
+        if (code !== 0) {
+          finish({ ok: false, error: stderr.trim() || `选择窗口退出码 ${code}` })
+          return
+        }
+        const chosen = stdout.trim()
+        finish(chosen === '' ? { ok: true, canceled: true } : { ok: true, path: chosen })
+      })
+    })
 
   /**
    * Refuse a request the Host's trust fence rejects.
@@ -473,7 +694,13 @@ export function apply(ctx, config = {}) {
           if (refused(req, res, true)) return
           const capability = restartCapability()
           if (!capability.available) {
-            sendJson(res, 501, { ok: false, error: '当前环境无法重启 DSH', ...capability })
+            const launch = capability.launch
+            const error =
+              capability.launchProblem ||
+              (launch && launch.isCustom && !fs.existsSync(launch.custom.executable)
+                ? `启动文件不存在：${launch.custom.executable}`
+                : '当前环境无法重启 DSH')
+            sendJson(res, 501, { ok: false, error, ...capability })
             return
           }
           try {
@@ -485,7 +712,92 @@ export function apply(ctx, config = {}) {
       }),
     )
 
+    disposers.push(
+      ctx.webServer.register({
+        kind: 'exact',
+        path: '/dsh-wake-guard/api/launch',
+        handler: async (req, res) => {
+          if (req.method === 'GET' || req.method === 'HEAD') {
+            if (refused(req, res, false)) return
+            sendJson(res, 200, { ok: true, ...launchSnapshot() })
+            return
+          }
+          if (req.method !== 'POST') {
+            sendJson(res, 405, { ok: false, error: 'use GET or POST' })
+            return
+          }
+          if (refused(req, res, true)) return
+          try {
+            const parsed = await readJsonBody(req)
+            if (parsed.error) {
+              sendJson(res, 400, { ok: false, error: parsed.error })
+              return
+            }
+            const body = parsed.value ?? {}
+            // An absent field is a malformed request, not "clear it": clearing
+            // must be an explicit empty string so a truncated body cannot wipe
+            // a working setting.
+            if (!Object.prototype.hasOwnProperty.call(body, 'executable')) {
+              sendJson(res, 400, { ok: false, error: '缺少 executable 字段' })
+              return
+            }
+            const next = normalizeLaunch(body)
+            if (next.executable !== '') {
+              const valid = validateLaunch(next)
+              if (!valid.ok) {
+                sendJson(res, 400, { ok: false, error: valid.error })
+                return
+              }
+            }
+            launchCustom = writeLaunchConfig(launchFile, next)
+            sendJson(res, 200, { ok: true, ...launchSnapshot() })
+          } catch (error) {
+            sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
+          }
+        },
+      }),
+    )
+
+    disposers.push(
+      ctx.webServer.register({
+        kind: 'exact',
+        path: '/dsh-wake-guard/api/browse',
+        handler: async (req, res) => {
+          if (req.method !== 'POST') {
+            sendJson(res, 405, { ok: false, error: 'use POST' })
+            return
+          }
+          // Opening a file dialog is not a mutation, but it is an action only
+          // the page should trigger, so it goes through the same fence and the
+          // same JSON-only rule as the other POSTs.
+          if (refused(req, res, true)) return
+          if (browsePending) {
+            sendJson(res, 409, { ok: false, error: '已经有一个选择窗口在等待' })
+            return
+          }
+          browsePending = true
+          try {
+            const picked = await pickExecutable()
+            if (!picked.ok) {
+              sendJson(res, 500, picked)
+              return
+            }
+            sendJson(res, 200, picked)
+          } finally {
+            browsePending = false
+          }
+        },
+      }),
+    )
+
     return () => {
+      // A dialog still open when the plugin unloads would otherwise wait for
+      // its own timeout; close it with the rest of the plugin.
+      try {
+        browseChild?.kill()
+      } catch {
+        // already gone
+      }
       for (const dispose of disposers) {
         try {
           dispose()

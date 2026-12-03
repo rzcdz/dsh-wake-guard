@@ -79,6 +79,9 @@ const ALL = [
   ['/dsh-wake-guard/api/sleep', 'POST'],
   ['/dsh-wake-guard/api/restart', 'GET'],
   ['/dsh-wake-guard/api/restart', 'POST'],
+  ['/dsh-wake-guard/api/launch', 'GET'],
+  ['/dsh-wake-guard/api/launch', 'POST'],
+  ['/dsh-wake-guard/api/browse', 'POST'],
 ]
 
 // --- every route consults the fence (all get refused, so nothing runs) ---

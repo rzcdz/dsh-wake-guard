@@ -60,6 +60,26 @@ config:
 
 助手每次动作都写日志：`%LOCALAPPDATA%\dsh-wake-guard-restart.log`。
 
+### 选择启动文件
+
+「重启」下方有「启动文件（可选）」：
+
+- 点「选择…」打开系统文件选择窗口挑一个可执行文件，也可以直接粘贴完整路径
+- 「启动参数」会原样传给该文件（例如给 `wscript.exe` 传一个 `.vbs` 的完整路径）
+- 留空或点「恢复默认」就回到 DSH 自带程序，也就是原来的启动方式
+
+选了自定义文件后，重启一定走助手进程，不走 Electron——`app.relaunch()` 只能启动 DSH 本身，不能启动别的文件。设置保存在 `%LOCALAPPDATA%\dsh-wake-guard-launch.json`，按机器保存，不影响其他机器。
+
+注意：所选文件是**代替** DSH 自带程序启动的，它必须自己启动 DSH；否则重启后 DSH 不会回来。工作目录使用 DSH 所在目录，和启动器快捷方式的「起始位置」一致。
+
+`wscript.exe` / `cscript.exe` 只是解释器，必须带脚本参数。例如桌面快捷方式的目标是：
+
+```text
+C:\Windows\System32\wscript.exe //nologo "C:\Users\<你>\.dsh\secrets\launch-dsh.vbs"
+```
+
+在插件里就填「启动文件」`C:\Windows\System32\wscript.exe`、「启动参数」`//nologo "C:\Users\<你>\.dsh\secrets\launch-dsh.vbs"`。只填 wscript.exe 而不填参数，Windows 只会打开「脚本宿主设置」，DSH 不会启动；这种情况下插件会**拒绝保存**，已经保存的旧配置也会被标记为不可用、禁用重启按钮。
+
 ## 电脑睡眠
 
 面板底部有「电脑睡眠」按钮，点两次生效（第一次进入确认，第二次执行）。
@@ -105,7 +125,7 @@ config:
 
 ## 访问控制
 
-插件的五个 HTTP 路由（`state` / `start` / `stop` / `sleep` / `restart`）**不自带鉴权**，信任判断交给宿主：每个请求先调用 `connection.requestRejection()`，由 DSH 的 Host/Origin 校验和浏览器登录态决定放行与否。被拒时按宿主给出的状态返回 401（未登录）或 403（来源不被信任）。
+插件的七个 HTTP 路由（`state` / `start` / `stop` / `sleep` / `restart` / `launch` / `browse`）**不自带鉴权**，信任判断交给宿主：每个请求先调用 `connection.requestRejection()`，由 DSH 的 Host/Origin 校验和浏览器登录态决定放行与否。被拒时按宿主给出的状态返回 401（未登录）或 403（来源不被信任）。
 
 这一点对本插件尤其重要——它能**让电脑睡眠、重启 DSH、启停后台保持进程**。没有这道检查时，浏览器里任意网页都能向 localhost 发请求触发这些操作。
 

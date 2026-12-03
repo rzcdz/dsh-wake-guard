@@ -17,9 +17,25 @@ param(
     [string]$ProcessName = 'DSH NEXT',
     [Parameter(Mandatory = $true)][string]$Executable,
     [string]$WorkingDirectory = '',
+    # Optional argument string for the launch target. Empty means no arguments,
+    # which is the behaviour earlier versions had.
+    [string]$Arguments = '',
+    # The Host passes the argument string base64-encoded: it can contain double
+    # quotes, which cannot be embedded safely in this command line.
+    [string]$ArgumentsBase64 = '',
     [int]$DelayMs = 1200,
     [int]$WaitSeconds = 20
 )
+
+if (-not [string]::IsNullOrWhiteSpace($ArgumentsBase64)) {
+    try {
+        $Arguments = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($ArgumentsBase64))
+    } catch {
+        $log = Join-Path $env:LOCALAPPDATA 'dsh-wake-guard-restart.log'
+        try { Add-Content -Path $log -Value ("{0}  abort: invalid ArgumentsBase64" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) -Encoding UTF8 } catch { }
+        exit 1
+    }
+}
 
 function Write-Note([string]$message) {
     try {
@@ -34,7 +50,7 @@ if (-not (Test-Path -LiteralPath $Executable)) {
     exit 1
 }
 
-Write-Note "restart requested: exe=$Executable delay=${DelayMs}ms"
+Write-Note "restart requested: exe=$Executable args=$Arguments delay=${DelayMs}ms"
 Start-Sleep -Milliseconds ([Math]::Max(0, $DelayMs))
 
 # Stop every DSH process, then wait for the name to disappear.
@@ -59,10 +75,20 @@ if ($left) {
 Start-Sleep -Milliseconds 400
 
 try {
+    # Pass -ArgumentList only when there is something to pass: an empty
+    # -ArgumentList still works, but omitting it keeps the old call shape.
     if ([string]::IsNullOrWhiteSpace($WorkingDirectory)) {
-        Start-Process -FilePath $Executable
+        if ([string]::IsNullOrWhiteSpace($Arguments)) {
+            Start-Process -FilePath $Executable
+        } else {
+            Start-Process -FilePath $Executable -ArgumentList $Arguments
+        }
     } else {
-        Start-Process -FilePath $Executable -WorkingDirectory $WorkingDirectory
+        if ([string]::IsNullOrWhiteSpace($Arguments)) {
+            Start-Process -FilePath $Executable -WorkingDirectory $WorkingDirectory
+        } else {
+            Start-Process -FilePath $Executable -ArgumentList $Arguments -WorkingDirectory $WorkingDirectory
+        }
     }
     Write-Note "relaunched"
 } catch {
