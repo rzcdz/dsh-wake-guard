@@ -36,6 +36,7 @@ export const inject = ['webServer']
  *                                      suspendDelaySec
  *   POST /dsh-wake-guard/api/stop   -> kill helper
  *   POST /dsh-wake-guard/api/sleep  -> enter Modern Standby once
+ *   POST /dsh-wake-guard/api/power  -> shut down or restart the whole machine
  *   GET  /dsh-wake-guard/api/restart -> capability, including the launch target
  *   POST /dsh-wake-guard/api/restart -> restart DSH
  *   GET  /dsh-wake-guard/api/launch -> saved launch override
@@ -235,6 +236,54 @@ export function apply(ctx, config = {}) {
     }
     suspendState = 'idle'
     return { ok: true, ...snapshot() }
+  }
+
+  // ---------------------------------------------------------------------
+  // Powering the whole machine off
+  //
+  // Shutdown and restart are Windows' own actions, so the helper only hands the
+  // request to `shutdown.exe` and exits. Windows carries it out afterwards,
+  // which is what makes this survive the exit of the process that asked for it.
+  // ---------------------------------------------------------------------
+
+  const powerScript = path.join(packageDir, 'scripts', 'Power-PC.ps1')
+
+  /** What the panel may ask for; anything else is refused by the route. */
+  const POWER_ACTIONS = new Set(['shutdown', 'restart'])
+
+  /**
+   * Ask Windows to shut down or restart the machine.
+   *
+   * `-Force` is passed because the panel is used when nobody is at the machine:
+   * a program that refuses to close would otherwise hold the request behind a
+   * prompt no one can answer. The helper logs the outcome to the usual log.
+   * @param action - `'shutdown'` or `'restart'`, already validated.
+   */
+  const powerRequest = (action) => {
+    if (!fs.existsSync(powerScript)) throw new Error('电源脚本不存在')
+    const ps = spawn(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-WindowStyle',
+        'Hidden',
+        '-File',
+        powerScript,
+        '-Action',
+        action,
+        '-LogFile',
+        logFile,
+        '-Force',
+      ],
+      { stdio: 'ignore', windowsHide: true },
+    )
+    ps.on('error', (err) => warn(`${action} helper failed: ${err.message}`))
+    // The machine is going down, so this helper must not keep DSH's event loop
+    // alive if the request is refused and Windows stays up.
+    ps.unref?.()
+    log(`${action} requested`)
   }
 
   // ---------------------------------------------------------------------
@@ -568,8 +617,8 @@ export function apply(ctx, config = {}) {
    * and browser authentication before the handler is reached — that is what
    * defends these routes against DNS rebinding, cross-site calls, and
    * unauthenticated callers. It matters more here than in most plugins: this one
-   * can suspend the machine and restart DSH, so the fence is declared on every
-   * route and never relaxed to `anonymous`.
+   * can suspend the machine, restart DSH, and toggle a helper process, so the
+   * fence is declared on every route and never relaxed to `anonymous`.
    *
    * The write routes additionally require an `application/json` body: a browser
    * cannot send that cross-origin without a preflight these handlers do not
@@ -625,6 +674,55 @@ export function apply(ctx, config = {}) {
               suspendOnce()
             } catch (error) {
               warn(`sleep request failed: ${error?.message ?? error}`)
+            }
+          }, 350)
+        },
+      }),
+    )
+
+    disposers.push(
+      ctx.webServer.register({
+        kind: 'exact',
+        path: '/dsh-wake-guard/api/power',
+        auth: 'required',
+        handler: async (req, res) => {
+          if (req.method !== 'POST') {
+            sendJson(res, 405, { ok: false, error: 'use POST' })
+            return
+          }
+          // Powering the machine down ends every session on it, so the fence and
+          // the JSON-only rule both apply before the action is even read.
+          if (refused(req, res, true)) return
+          if (!isWin) {
+            sendJson(res, 501, { ok: false, error: '仅支持 Windows' })
+            return
+          }
+          const parsed = await readJsonBody(req)
+          if (parsed.error) {
+            sendJson(res, 400, { ok: false, error: parsed.error })
+            return
+          }
+          const action = String(parsed.value?.action ?? '')
+          if (!POWER_ACTIONS.has(action)) {
+            sendJson(res, 400, { ok: false, error: 'action 只能是 shutdown 或 restart' })
+            return
+          }
+          if (!fs.existsSync(powerScript)) {
+            sendJson(res, 501, { ok: false, error: '电源脚本不存在' })
+            return
+          }
+          // The reply has to reach the browser before Windows takes the machine
+          // down, so it is written first and the helper starts on the next tick.
+          sendJson(res, 200, {
+            ok: true,
+            action,
+            note: action === 'shutdown' ? '正在关机' : '正在重启',
+          })
+          setTimeout(() => {
+            try {
+              powerRequest(action)
+            } catch (error) {
+              warn(`${action} request failed: ${error?.message ?? error}`)
             }
           }, 350)
         },

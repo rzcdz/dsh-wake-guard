@@ -187,6 +187,57 @@ window.__ModuleLoader__.load({
       return h(Mark, { size: (props && props.size) || 16 });
     }
 
+    // A whole-machine action the user confirms with a second click.
+    //
+    // Shutting down and restarting share this card: both end the session, so a
+    // stray click must not fire one, and unlike "restart DSH" there is nothing
+    // to poll afterwards — the machine goes away, and the page simply stops.
+    function PowerCard(props) {
+      const [armed, setArmed] = React.useState(false);
+      const [busy, setBusy] = React.useState(false);
+      const [note, setNote] = React.useState('');
+      const [noteBad, setNoteBad] = React.useState(false);
+
+      const run = async () => {
+        if (busy) return;
+        if (!armed) {
+          setArmed(true);
+          setNoteBad(false);
+          setNote(props.confirmNote);
+          return;
+        }
+        setArmed(false);
+        setBusy(true);
+        setNoteBad(false);
+        setNote('正在发送指令…');
+        try {
+          await postJson('power', { action: props.action });
+          setNote(props.doneNote);
+        } catch (e) {
+          setNoteBad(true);
+          setNote(String((e && e.message) || e));
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      return h('div', { className: 'wg-restart' },
+        h('div', { className: 'wg-restarttext' },
+          h('div', { className: 'wg-label' }, props.label),
+          h('div', { className: 'wg-hint' }, props.hint),
+          note !== ''
+            ? h('div', { className: 'wg-hint', style: { color: noteBad ? '#d84a3a' : '#b26a00' } }, note)
+            : null,
+        ),
+        h('button', {
+          className: armed ? 'wg-btn danger' : 'wg-btn',
+          disabled: busy,
+          onClick: run,
+          onBlur: () => setArmed(false),
+        }, busy ? props.busyLabel : armed ? '确认' : props.buttonLabel),
+      );
+    }
+
     function WakeGuardPage() {
       const [state, setState] = React.useState(null);
       const [busy, setBusy] = React.useState(false);
@@ -314,7 +365,7 @@ window.__ModuleLoader__.load({
         if (restarting) return;
         if (!armed) {
           setArmed(true);
-          setRestartNote('再点一次确认重启。正在运行的会话会中断。');
+          setRestartNote('再点一次确认重启 DSH。正在运行的会话会中断。');
           return;
         }
         setArmed(false);
@@ -454,6 +505,24 @@ window.__ModuleLoader__.load({
 
         error ? h('div', { className: 'wg-err' }, error) : null,
 
+        // Restarting DSH is not a whole-machine action: the app comes back by
+        // itself, so this card keeps its own waiting and page reload.
+        h('div', { className: 'wg-restart' },
+          h('div', { className: 'wg-restarttext' },
+            h('div', { className: 'wg-label' }, '重启DSH'),
+            h('div', { className: 'wg-hint' }, restartHint),
+            restartNote !== ''
+              ? h('div', { className: 'wg-hint', style: { color: '#d84a3a' } }, restartNote)
+              : null,
+          ),
+          h('button', {
+            className: armed ? 'wg-btn danger' : 'wg-btn',
+            disabled: restarting || (capability !== null && capability.available !== true),
+            onClick: doRestart,
+            onBlur: () => setArmed(false),
+          }, restarting ? '重启中…' : armed ? '确认' : '重启DSH'),
+        ),
+
         h('div', { className: 'wg-restart' },
           h('div', { className: 'wg-restarttext' },
             h('div', { className: 'wg-label' }, '电脑睡眠'),
@@ -467,29 +536,33 @@ window.__ModuleLoader__.load({
             disabled: sleeping,
             onClick: doSleep,
             onBlur: () => setSleepArmed(false),
-          }, sleeping ? '睡眠中…' : sleepArmed ? '确认' : '睡眠'),
+          }, sleeping ? '睡眠中…' : sleepArmed ? '确认' : '电脑睡眠'),
         ),
 
-        h('div', { className: 'wg-restart' },
-          h('div', { className: 'wg-restarttext' },
-            h('div', { className: 'wg-label' }, '重启'),
-            h('div', { className: 'wg-hint' }, restartHint),
-            restartNote !== ''
-              ? h('div', { className: 'wg-hint', style: { color: '#d84a3a' } }, restartNote)
-              : null,
-          ),
-          h('button', {
-            className: armed ? 'wg-btn danger' : 'wg-btn',
-            disabled: restarting || (capability !== null && capability.available !== true),
-            onClick: doRestart,
-            onBlur: () => setArmed(false),
-          }, restarting ? '重启中…' : armed ? '确认' : '重启'),
-        ),
+        h(PowerCard, {
+          label: '电脑重启',
+          hint: '立即重启整台电脑（等同开始菜单的「重启」），DSH 会随电脑一起退出。',
+          confirmNote: '再点一次确认重启电脑。未保存的程序会被强制结束。',
+          doneNote: '已发出重启指令，电脑会在几秒内重启；重新连上后请手动打开 DSH。',
+          buttonLabel: '电脑重启',
+          busyLabel: '重启中…',
+          action: 'restart',
+        }),
+
+        h(PowerCard, {
+          label: '电脑关机',
+          hint: '立即关机（等同开始菜单的「关机」）。关机后不能远程唤醒，只能到机器前开机。',
+          confirmNote: '再点一次确认关机。未保存的程序会被强制结束。',
+          doneNote: '已发出关机指令，电脑会在几秒内断电。',
+          buttonLabel: '电脑关机',
+          busyLabel: '关机中…',
+          action: 'shutdown',
+        }),
 
         h('div', { className: 'wg-launch' },
           h('div', { className: 'wg-label' }, '启动文件（可选）'),
           h('div', { className: 'wg-hint' },
-            '重启时用这个文件代替 DSH 自带程序启动；留空或点「恢复默认」则走原来的方式。所选文件需要自己启动 DSH，否则重启后 DSH 不会回来。选 wscript.exe / cscript.exe 时必须在「启动参数」里填脚本路径。'),
+            '重启 DSH 时用这个文件代替 DSH 自带程序启动；留空或点「恢复默认」则走原来的方式。所选文件需要自己启动 DSH，否则重启后 DSH 不会回来。选 wscript.exe / cscript.exe 时必须在「启动参数」里填脚本路径。'),
           capability && capability.launchProblem
             ? h('div', { className: 'wg-hint', style: { color: '#d84a3a' } }, capability.launchProblem)
             : null,

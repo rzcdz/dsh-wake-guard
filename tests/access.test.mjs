@@ -85,6 +85,7 @@ const ALL = [
   ['/dsh-wake-guard/api/start', 'POST'],
   ['/dsh-wake-guard/api/stop', 'POST'],
   ['/dsh-wake-guard/api/sleep', 'POST'],
+  ['/dsh-wake-guard/api/power', 'POST'],
   ['/dsh-wake-guard/api/restart', 'GET'],
   ['/dsh-wake-guard/api/restart', 'POST'],
   ['/dsh-wake-guard/api/launch', 'GET'],

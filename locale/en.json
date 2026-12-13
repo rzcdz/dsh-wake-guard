@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Wake guard",
-    "description": "Holds a power request for a grace period after waking from sleep, so the machine does not fall straight back into standby and remote clients can reconnect.",
+    "description": "Holds a power request for a grace period after waking from sleep, so the machine does not fall straight back into standby and remote clients can reconnect. The panel also has Sleep, Restart PC, Shut down PC and Restart DSH buttons.",
     "detail": "docs/DETAIL.md"
   }
 }

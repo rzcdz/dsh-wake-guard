@@ -95,6 +95,11 @@ const pickerBytes = fs.readFileSync(pickerPath)
 // byte in this file would turn its strings into mojibake before it runs.
 ok('picker script is ASCII-only', pickerBytes.every((byte) => byte < 128))
 ok('restart helper exists', fs.existsSync(path.resolve('scripts', 'Restart-DSH.ps1')))
+const powerPath = path.resolve('scripts', 'Power-PC.ps1')
+ok('power helper script exists', fs.existsSync(powerPath), powerPath)
+// Same rule as the picker: Windows PowerShell 5.1 reads a BOM-less .ps1 as
+// ANSI, so a non-ASCII byte here would corrupt the script before it runs.
+ok('power helper script is ASCII-only', fs.readFileSync(powerPath).every((byte) => byte < 128))
 
 // --- config file round-trip ------------------------------------------------
 const roundTripDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wg-launch-file-'))

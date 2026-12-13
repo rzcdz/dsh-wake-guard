@@ -4,9 +4,10 @@ A [DeepSeek Harness](https://github.com/deepseek-ai) (DSH) plugin bundle for
 Windows laptops on Modern Standby: after the machine wakes from sleep, it keeps
 the system awake for a grace period so a remote client has time to reconnect.
 
-The bundle adds a sidebar entry with a switch, a status panel, **Sleep** and
-**Restart** buttons, and three small PowerShell helpers. Nothing runs until you
-turn the switch on.
+The bundle adds a sidebar entry with a switch, a status panel, **Restart DSH**,
+**Sleep**, **Restart PC** and **Shut down PC** buttons (in that order), the
+optional launch-file field below them, and four small PowerShell helpers.
+Nothing runs until you turn the switch on.
 
 ## Sleep
 
@@ -27,11 +28,11 @@ The virtual sleep key (`VK_SLEEP`) is off by default for the same reason: on a
 machine without S3 the power manager may resolve it to S4. `-IncludeSleepKey`
 opts in, but confirm that key really enters S0ix on your hardware first.
 
-## Restart
+## Restarting DSH
 
-The panel has a two-click restart button: the first click arms it, the second
-restarts. A restart **ends every running session**, so save first; the page
-reloads itself once the Host answers again.
+The panel's first card is the two-click **重启DSH** button: the first click arms
+it, the second restarts DSH. A restart **ends every running session**, so save
+first; the page reloads itself once the Host answers again.
 
 It prefers Electron's own `app.relaunch()` — the same path DSH's updater uses —
 and falls back to a detached PowerShell helper that stops every DSH process,
@@ -42,7 +43,7 @@ running one and exit, so starting too early would leave nothing running.
 ### Choosing the launch file
 
 By default the helper starts DSH's own executable. The **启动文件** field below
-the restart button can point it at a different file instead — a launcher
+all four cards can point it at a different file instead — a launcher
 script, another build, or an executable that starts DSH for you. Leave the field
 empty, or press **恢复默认**, to keep the previous behaviour. An optional
 argument string is passed to the chosen file; that is what makes a pick such as
@@ -61,6 +62,23 @@ nothing, so the panel refuses to save either one with an empty argument string.
 To reproduce a shortcut such as
 `wscript.exe //nologo "C:\...\launch-dsh.vbs"`, put `wscript.exe` in the file
 field and `//nologo "C:\...\launch-dsh.vbs"` in the argument field.
+
+## Restarting the computer and shutting it down
+
+Two more two-click buttons: **电脑重启** restarts the whole PC and **电脑关机**
+powers it off. Both hand the request to Windows' own `shutdown.exe`
+(`/r` or `/s`, `/t 0`, `/f`) and return immediately, so the operating system
+carries it out after DSH exits.
+
+`/f` closes programs that refuse to exit. That is deliberate: the panel is used
+when nobody is sitting at the machine, so a prompt asking to close an
+application could never be answered. Dirty file buffers are still flushed; only
+unsaved application state is lost.
+
+Unlike **重启DSH**, these restart or power off the machine: DSH goes with it and
+has to be opened again afterwards. A shutdown cannot be woken remotely — sleep
+wakes on a key press or a smart plug cycling the power, a powered-off machine
+does not.
 
 ## The problem
 
@@ -152,6 +170,11 @@ Disable and re-enable the plugin after changing them.
 安装：**插件** → **添加插件**，填入 `https://github.com/rzcdz/dsh-wake-guard`。
 打开开关后机器会**先睡眠一次**（10 秒后），之后从睡眠唤醒才会保持可用。
 仅 Windows 生效；屏幕会周期性亮起，建议按需开关。
+
+开关下方有四个按钮，都是**点两次生效**（第一次进入确认状态），从上到下依次是：
+**重启DSH**、**电脑睡眠**（S0ix，按键可唤醒）、**电脑重启**、**电脑关机**。
+最后两个电源按钮会重启/关闭整台电脑并强制结束未保存的程序，关机后不能远程唤醒；
+**重启DSH** 只重启 DSH 本身，电脑不重启。「启动文件」在四张卡片下方，只影响重启 DSH。
 
 ## License
 
