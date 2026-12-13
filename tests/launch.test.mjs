@@ -114,8 +114,8 @@ const routes = new Map()
 const ctx = {
   logger: { info() {}, warn() {} },
   webServer: { register: (r) => { routes.set(r.path, r.handler); return () => {} } },
-  // Admit everything so the handler body runs.
-  connection: { requestRejection() { return undefined } },
+  // Routes register as `auth: 'required'`; WebServer admits them before the
+  // handler runs, so capturing the handler alone models an admitted request.
   effect: (fn) => fn(),
 }
 apply(ctx, {})
@@ -226,7 +226,6 @@ const routes2 = new Map()
 const ctx2 = {
   logger: { info() {}, warn() {} },
   webServer: { register: (r) => { routes2.set(r.path, r.handler); return () => {} } },
-  connection: { requestRejection() { return undefined } },
   effect: (fn) => fn(),
 }
 apply(ctx2, {})

@@ -1,12 +1,12 @@
 {
   "name": "@rzcdz/dsh-wake-guard",
-  "version": "2.7.0",
+  "version": "2.7.1",
   "description": "唤醒后在一段时间内保持电脑不重新进入待机，方便远程客户端重新连上；面板另带「电脑睡眠」（S0ix，按键可唤醒）和「重启」两个按钮，重启可选择用指定可执行文件启动。",
   "license": "MIT",
   "author": "rzcdz",
   "type": "module",
   "engines": {
-    "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+    "dsh": "^0.3.0-rc.1"
   },
   "keywords": [
     "dsh",

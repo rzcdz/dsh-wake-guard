@@ -16,10 +16,12 @@ export const name = 'wake-guard'
 
 // webServer backs the panel's routes; without this declaration the context
 // refuses property access at activation.
-// `connection` is the Host's trust fence. Requiring it means this plugin stays
-// inactive on a Host too old to have it, rather than exposing routes that can
-// suspend the machine and restart DSH with nothing guarding them.
-export const inject = ['webServer', 'connection']
+// `webServer` also owns admission: a route registered through it declares
+// `auth: 'required'`, and WebServer asks Connection to admit the request — its
+// Host/Origin fence plus browser authentication — before the handler runs. DSH
+// 0.2.2-rc.2 removed the `connection.requestRejection()` helper this plugin used
+// to call, so the declaration is now the whole fence.
+export const inject = ['webServer']
 
 /**
  * Host side of the wake guard.
@@ -559,14 +561,15 @@ export function apply(ctx, config = {}) {
     })
 
   /**
-   * Refuse a request the Host's trust fence rejects.
+   * Enforce the wire contract on writes.
    *
-   * Trust belongs to the Host, not to this plugin: `connection.requestRejection`
-   * applies Connection's Host/Origin checks and browser authentication, which is
-   * what defends these routes against DNS rebinding, cross-site calls, and
-   * unauthenticated callers. That matters more here than in most plugins — this
-   * one can suspend the machine, restart DSH, and toggle a helper process — so
-   * every route asks before it does anything.
+   * Trust belongs to the Host, not to this plugin: every route below registers
+   * with `auth: 'required'`, so WebServer runs Connection's Host/Origin checks
+   * and browser authentication before the handler is reached — that is what
+   * defends these routes against DNS rebinding, cross-site calls, and
+   * unauthenticated callers. It matters more here than in most plugins: this one
+   * can suspend the machine and restart DSH, so the fence is declared on every
+   * route and never relaxed to `anonymous`.
    *
    * The write routes additionally require an `application/json` body: a browser
    * cannot send that cross-origin without a preflight these handlers do not
@@ -577,11 +580,6 @@ export function apply(ctx, config = {}) {
    * @returns whether the request was refused.
    */
   const refused = (req, res, mutating) => {
-    const rejection = ctx.connection.requestRejection(req)
-    if (rejection !== undefined) {
-      sendJson(res, rejection, { ok: false, error: rejection === 401 ? '需要登录 DSH' : '请求被拒绝' })
-      return true
-    }
     if (mutating) {
       const headers = req.headers ?? {}
       const contentType = String(headers['content-type'] ?? '')
@@ -600,6 +598,9 @@ export function apply(ctx, config = {}) {
       ctx.webServer.register({
         kind: 'exact',
         path: '/dsh-wake-guard/api/sleep',
+        // Admission is the fence: WebServer refuses the request before this
+        // handler unless Connection admits it as the owner.
+        auth: 'required',
         handler: (req, res) => {
           if (req.method !== 'POST') {
             sendJson(res, 405, { ok: false, error: 'use POST' })
@@ -634,6 +635,7 @@ export function apply(ctx, config = {}) {
       ctx.webServer.register({
         kind: 'exact',
         path: '/dsh-wake-guard/api/state',
+        auth: 'required',
         handler: (req, res) => {
           if (req.method !== 'GET' && req.method !== 'HEAD') {
             sendJson(res, 405, { ok: false, error: 'use GET' })
@@ -649,6 +651,7 @@ export function apply(ctx, config = {}) {
       ctx.webServer.register({
         kind: 'exact',
         path: '/dsh-wake-guard/api/start',
+        auth: 'required',
         handler: (req, res) => {
           if (req.method !== 'POST') {
             sendJson(res, 405, { ok: false, error: 'use POST' })
@@ -664,6 +667,7 @@ export function apply(ctx, config = {}) {
       ctx.webServer.register({
         kind: 'exact',
         path: '/dsh-wake-guard/api/stop',
+        auth: 'required',
         handler: (req, res) => {
           if (req.method !== 'POST') {
             sendJson(res, 405, { ok: false, error: 'use POST' })
@@ -679,6 +683,7 @@ export function apply(ctx, config = {}) {
       ctx.webServer.register({
         kind: 'exact',
         path: '/dsh-wake-guard/api/restart',
+        auth: 'required',
         handler: (req, res) => {
           if (req.method === 'GET' || req.method === 'HEAD') {
             if (refused(req, res, false)) return
@@ -716,6 +721,7 @@ export function apply(ctx, config = {}) {
       ctx.webServer.register({
         kind: 'exact',
         path: '/dsh-wake-guard/api/launch',
+        auth: 'required',
         handler: async (req, res) => {
           if (req.method === 'GET' || req.method === 'HEAD') {
             if (refused(req, res, false)) return
@@ -762,6 +768,7 @@ export function apply(ctx, config = {}) {
       ctx.webServer.register({
         kind: 'exact',
         path: '/dsh-wake-guard/api/browse',
+        auth: 'required',
         handler: async (req, res) => {
           if (req.method !== 'POST') {
             sendJson(res, 405, { ok: false, error: 'use POST' })
